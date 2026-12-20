@@ -8,6 +8,7 @@ That is the point: you will add both, lesson by lesson, in Units 2 and 3.
 import sqlite3
 
 from flask import Flask, g, jsonify, request
+from werkzeug.security import generate_password_hash, check_password_hash
 
 DATABASE = "recipes.db"
 
@@ -127,6 +128,83 @@ def delete_recipe(recipe_id):
         return jsonify({"error": "recipe not found"}), 404
     return "", 204
 
+
+@app.post("/register")
+def register():
+    data = request.get_json(silent=True)
+
+    # 1. Validate input
+    if not data:
+        return jsonify({"error": "JSON body is required"}), 400
+
+    email = (data.get("email") or "").strip()
+    name = (data.get("name") or "").strip()
+    password = (data.get("password") or "").strip()
+
+    if not email or not password:
+        return jsonify({"error": "email and password are required"}), 400
+
+    # 2. Hash the password (explicit method for your Python)
+    password_hash = generate_password_hash(password, method="pbkdf2:sha256")
+
+    # 3. Insert into the users table
+    db = get_db()
+    try:
+        cur = db.execute(
+            "INSERT INTO users (email, name, password_hash) VALUES (?, ?, ?)",
+            (email, name, password_hash),
+        )
+        db.commit()
+    except sqlite3.IntegrityError:
+        # email already exists
+        return jsonify({"error": "an account with that email already exists"}), 409
+
+    # 4. Return safe response (no password or hash)
+    new_user = db.execute(
+        "SELECT id, email, name FROM users WHERE id = ?",
+        (cur.lastrowid,),
+    ).fetchone()
+
+    return jsonify(
+        {
+            "id": new_user["id"],
+            "email": new_user["email"],
+            "name": new_user["name"],
+        }
+    ), 201
+
+
+@app.post("/login")
+def login():
+    data = request.get_json(silent=True)
+
+    if not data:
+        return jsonify({"error": "JSON body is required"}), 400
+
+    email = (data.get("email") or "").strip()
+    password = (data.get("password") or "").strip()
+
+    if not email or not password:
+        return jsonify({"error": "email and password are required"}), 400
+
+    db = get_db()
+    user = db.execute(
+        "SELECT * FROM users WHERE email = ?",
+        (email,),
+    ).fetchone()
+
+    # If no user, or password is wrong → same generic 401
+    if user is None or not check_password_hash(user["password_hash"], password):
+        return jsonify({"error": "invalid email or password"}), 401
+
+    # Success: use the verified DB row as the identity
+    return jsonify(
+        {
+            "id": user["id"],
+            "email": user["email"],
+            "name": user["name"],
+        }
+    ), 200
 
 if __name__ == "__main__":
     app.run(debug=True)
